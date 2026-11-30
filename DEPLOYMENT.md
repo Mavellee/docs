@@ -140,8 +140,30 @@ and prefer moving uploads to S3/Lightsail object storage as the member count gro
    backups, point-in-time restore) and set `DATABASE_URL` accordingly; remove the
    `postgres` service.
 3. **Object storage:** move uploads to S3-compatible storage behind signed URLs.
-4. **Multiple API instances:** add the Socket.IO Redis adapter and a shared rate-limit
-   store before running more than one API container.
+4. **Multiple API instances (load balancing).** Built in: the compose file runs `API_REPLICAS`
+   API containers (default 2) and Caddy load-balances `/api` and `/socket.io` across them.
+   - **Shared state:** the `redis` service holds rate-limit counters, online presence and
+     Socket.IO rooms, so a person's limits are the same whichever replica answers, and a chat
+     message sent through one replica reaches sockets on the others. Redis is a cache only
+     (no persistence, nothing to back up).
+   - **Load balancer:** Caddy finds replicas through Docker DNS (`dynamic a api 4000`),
+     keeps each browser on one replica with the `mavelle_lb` cookie (needed for Socket.IO's
+     long-polling handshake), retries another replica for up to 5 s if one is down, and
+     benches a replica that keeps failing for 30 s.
+   - **Scale:** set `API_REPLICAS` in `.env.production`, or
+     `docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production up -d --scale api=3`.
+     Each replica has a 512 MB limit and opens up to 10 database connections; keep
+     `replicas × 10` well under PostgreSQL's `max_connections` (50).
+   - **Required:** `AUTH_JWT_PRIVATE_KEY` must be set (it already is required in production),
+     or each replica would sign tokens with its own key and reject the others'.
+   - **Rate limits if Redis is down:** sign-in, account and sensitive-action limits refuse
+     requests (fail closed); general limits let traffic through (fail open). `/readyz`
+     reports not-ready while Redis is unreachable.
+   - **Still per replica:** `AI_MAX_CONCURRENCY` (total is that × replicas). Uploads are on
+     one shared Docker volume, so all replicas must run on the same host; for several hosts,
+     move uploads to object storage first (step 3).
+   - **Deploys restart all replicas together** (`up -d --wait`), so there is a short gap;
+     the load balancer's 5 s retry covers most of it.
 
 ## 7. Before public launch
 
